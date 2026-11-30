@@ -31,7 +31,11 @@ from majordom_integration_sdk.schemas.device import (
 )
 from majordom_integration_sdk.schemas.event import DeviceParameterChange
 
-from .characteristics_storage import HKCharacteristicsStorageMajorDom, fill_from_accessories_state
+from .characteristics_storage import (
+    HKCharacteristicsStorageMajorDom,
+    fill_from_accessories_state,
+    parameters_from_accessories_state,
+)
 from .mapper import HKMajorDomMapper
 from .models import HKDevice, HKDeviceIntegrationData, HKDeviceState, HKParameter
 from .pairings_storage import HKPairingsStorageMajorDom
@@ -208,7 +212,7 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
             if not self._is_current(run):  # nobody is left to roll it back: the Hub never saved it
                 await self._undo_pairing(aiohomekit, hk_id, pairing_data)
             raise
-        fill_from_accessories_state(draft, pairing.accessories_state, self.mapper)
+        fill_from_accessories_state(draft, pairing.accessories_state, self.mapper)  # the parameters are fetch's
         draft.available = True  # it just answered; the Hub signals the connect after saving
         self._availability[draft.physical_id] = True
         return draft  # still offered until the Hub saves it and fetches it: a rolled back one pairs again
@@ -216,24 +220,23 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
     async def unpair(self, device: HKDevice):
         # Also the Hub's rollback of a failed or unsaved pairing: its draft may stop before the pair-setup, then
         # there is nothing on the accessory
-        # Nor after an unpair that already ran: aiohomekit dropped its pairing then
-        pairing = self._aiohomekit.pairings.get(device.hk_id) if device.integration_data.pairing_data else None
-        if not pairing:
+        if not (pairing_data := device.integration_data.pairing_data):
             self._availability.pop(device.physical_id, None)
             return
+        aiohomekit = self._aiohomekit
+        # aiohomekit drops its pairing on any unpair, also one that didn't reach the accessory: the device's own data
+        # brings it back, and an accessory unpaired already refuses it
+        loaded = aiohomekit.pairings.get(device.hk_id)
+        pairing = loaded or await aiohomekit.load_pairing(pairing_data)
         try:
-            await self._aiohomekit.remove_pairing(device.hk_id)
-            # aiohomekit will cleanup the storage, so no need to do anything here
-        except (AccessoryDisconnectedError, AccessoryNotFoundError, AuthenticationError) as error:
-            # A dead accessory, or a reset one, must still be deletable: forget it here, as Home Assistant does
-            logger.warning(
-                f'{self.name} can\'t unpair "{device.name}" on the accessory, so it forgets it here only; '
-                f"the accessory may need a reset before it pairs again: {error!r}"
-            )
-            await self.hk_char_storage.delete(device.hk_id)
-            await self.hk_pairing_data_storage.delete(device.hk_id)
-            if not isinstance(error, AuthenticationError):  # a reset accessory holds no pairing, a dead one does
-                raise DeviceUnreachableError(f'"{device.name}" is unreachable to unpair') from error
+            await aiohomekit.remove_pairing(device.hk_id)
+        except AuthenticationError as error:  # a reset accessory, or one unpaired already, holds no pairing with us
+            logger.info(f'"{device.name}" holds no pairing with {self.name} any more: {error!r}')
+        except (AccessoryDisconnectedError, AccessoryNotFoundError) as error:
+            # Still paired: kept as it was, the user decides whether to keep it or forget it and reset it by hand
+            if loaded:
+                await aiohomekit.load_pairing(loaded.pairing_data)
+            raise DeviceUnreachableError(f'"{device.name}" is unreachable to unpair') from error
         finally:
             # aiohomekit drops the pairing before it reaches the accessory, and leaves a failed one reconnecting
             if pairing:
@@ -271,18 +274,34 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
     async def identify(self, device: HKDevice):
         await self._aiohomekit.identify(device.hk_id)
 
-    async def fetch(self, device: HKDevice):
+    async def fetch(self, device: HKDevice) -> HKDeviceState | None:
         # The Hub saved it (it fetches only then): it is offered no more
         self._hap_discoveries.pop(device.physical_id, None)
         self._majordom_discoveries.pop(device.physical_id, None)
-        if not self._aiohomekit.pairings.get(device.hk_id):
+        if not (pairing := self._aiohomekit.pairings.get(device.hk_id)):
             raise RuntimeError(
                 f"Unexpected Error: Pairing {device.hk_id} for '{device.id}' aka '{device.name}' not found"
             )
-        # reads the values, and subscribes only if this pairing isn't observed yet (aiohomekit re-subscribes
-        # after a reconnect by itself); aiohomekit saves the data model on change automatically
-        async with asyncio.timeout(FETCH_TIMEOUT):
-            await self._handle_connected_pairing(device.hk_id)
+        try:
+            async with asyncio.timeout(FETCH_TIMEOUT):
+                # aiohomekit loads a stored pairing without connecting; without a cached data model this fetches it
+                await pairing.fetch_accessories_and_characteristics()
+                # subscribes only if this pairing isn't observed yet (aiohomekit re-subscribes after a reconnect by
+                # itself)
+                await self._observe_characteristics(pairing)
+                values = await pairing.get_characteristics(
+                    self._get_all_characteristics_keys(pairing, {CharacteristicPermissions.paired_read})
+                )
+        except (AccessoryDisconnectedError, AccessoryNotFoundError, TimeoutError):
+            return None
+        self._availability[device.physical_id] = True  # the Hub signals the connect from what this returns
+        parameters = parameters_from_accessories_state(
+            device.physical_id, pairing.accessories_state, values, self.mapper
+        )
+        state = HKDeviceState.model_validate({**device.model_dump(), "parameters": parameters, "available": True})
+        state.integration_data.pairing_data = pairing.pairing_data  # with the address it was last found at
+        fill_from_accessories_state(state, pairing.accessories_state, self.mapper)
+        return state
 
     async def send_command(self, command: DeviceCommand, device: HKDevice, parameter: HKParameter):
         hk_value = self.mapper.mj_value_to_hap(command.value)

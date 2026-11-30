@@ -51,15 +51,13 @@ class HKPairingsStorageMajorDom(PairingDataStorageProtocol):
                 await device_repository.save(device)
 
     async def delete(self, id: HKDeviceID):
+        # Never forget the keys: aiohomekit deletes them on any unpair, also one that didn't reach the accessory,
+        # which keeps it paired and needs them to unpair later. The Hub alone deletes what it keeps of a device
         # TODO: check usage
-        uuid = self.mapper.hap_id_to_uuid(id)
-        async with self.make_device_repository() as device_repository:
-            if device := await device_repository.get(physical_id=uuid, as_=HKDevice):
-                device.integration_data.pairing_data = None
-                await device_repository.save(device)
-                # TODO: check if should delete the device
-                # Discussion:
-                # this class is responsible solely for managing pairing data storage, and should
-                # not be used for any other purpose.
-                # However, we should ensure there is no case of aiohomekit disconnecting from the
-                # device without notifying us.
+        # TODO: check if should delete the device
+        # Discussion:
+        # this class is responsible solely for managing pairing data storage, and should
+        # not be used for any other purpose.
+        # However, we should ensure there is no case of aiohomekit disconnecting from the
+        # device without notifying us.
+        pass

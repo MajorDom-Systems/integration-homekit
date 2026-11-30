@@ -157,13 +157,13 @@ async def test_pairs_a_discovered_device(unpaired_server, controller, output, re
 
     # device side: the accessory is now paired
     assert server.data.is_paired
-    # the draft comes back filled: pairing data, data model, parameters
+    # the draft comes back with its identity and trust: pairing data, data model; its parameters are fetch's
     assert device.physical_id == PHYSICAL_ID and device.id == DEVICE_ID and device.available
     assert device.name == "Testlicht"  # the user's fields stay
     assert device.integration_data.pairing_data
     assert device.integration_data.pairing_data["AccessoryPairingID"] == "12:34:56:00:01:0A"
     assert device.integration_data.characteristics_cache
-    assert ON_PARAM_ID in {p.id for p in device.parameters}
+    assert device.parameters == []
     assert PHYSICAL_ID in controller.discoveries  # until the Hub saves it: a rolled back one pairs again
     # nothing is reported or saved: the Hub does both after its write
     assert output.connected_devices == [] and output.events == []
@@ -447,35 +447,56 @@ def _hk_device(pairing_data) -> HKDevice:
     )
 
 
+async def _stored_keys(repository) -> tuple[Any, bool]:
+    """The pairing data and whether a data model is kept in the device's record."""
+    async with repository() as repo:
+        device = await repo.get(physical_id=PHYSICAL_ID, as_=HKDevice)
+    assert device is not None and device.integration_data.pairing_data
+    return device.integration_data.pairing_data, device.integration_data.characteristics_cache is not None
+
+
 async def test_unpairs_a_device(paired_server, controller, output, repository):
     server, pairing_data = paired_server
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
     assert server.data.is_paired
 
+    keys = await _stored_keys(repository)
+
     await controller.unpair(_hk_device(pairing_data))
     assert not server.data.is_paired
-    # the Hub's soft delete keeps the row: a pairing left in it would be loaded again on the next start
-    async with repository() as repo:
-        device = await repo.get(physical_id=PHYSICAL_ID, as_=HKDevice)
-    assert device is not None and device.integration_data.pairing_data is None
+    assert HK_ID not in controller._aiohomekit.pairings
+    assert await _stored_keys(repository) == keys  # the Hub alone decides what happens to its record
 
 
-async def test_forgets_an_accessory_it_cant_reach_to_unpair(paired_server, controller, output, repository, caplog):
+async def test_keeps_an_accessory_it_cant_reach_to_unpair(paired_server, controller, output, repository):
     server, pairing_data = paired_server
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
     await _cut_off(server, controller._aiohomekit.pairings[HK_ID])  # the bulb broke or went in the bin
+    keys = await _stored_keys(repository)
 
     with patch(CONNECT_TIMEOUT, lambda _: asyncio.timeout(0.3)), pytest.raises(DeviceUnreachableError):
         await controller.unpair(_hk_device(pairing_data))  # the user deletes it in the app
-    assert "reset" in caplog.text
-    assert _reconnect_loops() == []  # its session doesn't come back if the bulb does
-    async with repository() as repo:
-        device = await repo.get(physical_id=PHYSICAL_ID, as_=HKDevice)
-    assert device is not None
-    assert device.integration_data.pairing_data is None and device.integration_data.characteristics_cache is None
+
+    # the user decides: keep it, and it works again once it's back, or forget it and reset it by hand
+    assert HK_ID in controller._aiohomekit.pairings
+    assert await _stored_keys(repository) == keys
 
 
-async def test_forgets_an_accessory_that_no_longer_knows_it(paired_server, controller, output, repository, caplog):
+async def test_unpairs_an_accessory_it_couldnt_reach_once_it_is_back(paired_server, controller, output):
+    server, pairing_data = paired_server
+    await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
+    with (
+        patch.object(IpPairing, "remove_pairing", AsyncMock(side_effect=AccessoryDisconnectedError("gone"))),
+        pytest.raises(DeviceUnreachableError),
+    ):
+        await controller.unpair(_hk_device(pairing_data))
+
+    await controller.unpair(_hk_device(pairing_data))  # the user tries again
+
+    assert not server.data.is_paired
+
+
+async def test_unpairs_an_accessory_that_no_longer_knows_it(paired_server, controller, output, repository, caplog):
     server, pairing_data = paired_server
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
     pairing = controller._aiohomekit.pairings[HK_ID]
@@ -483,13 +504,13 @@ async def test_forgets_an_accessory_that_no_longer_knows_it(paired_server, contr
     pairing.connection.transport.close()
     await _wait_for(lambda: not pairing.is_connected)
 
+    keys = await _stored_keys(repository)
+
     await controller.unpair(_hk_device(pairing_data))  # the user deletes it in the app
     assert "AuthenticationError" in caplog.text
     assert _reconnect_loops() == []
-    async with repository() as repo:
-        device = await repo.get(physical_id=PHYSICAL_ID, as_=HKDevice)
-    assert device is not None
-    assert device.integration_data.pairing_data is None and device.integration_data.characteristics_cache is None
+    assert HK_ID not in controller._aiohomekit.pairings
+    assert await _stored_keys(repository) == keys
 
 
 async def test_pairs_again_after_an_unpair(unpaired_server, controller):
@@ -591,17 +612,27 @@ async def test_reports_a_pushed_change_once_however_often_rediscovered(paired_se
     assert [e.value for e in output.events if e.parameter_id == ON_PARAM_ID].count(True) == 1
 
 
-async def test_saves_the_data_model_without_duplicating_parameters(paired_server, controller, output, repository):
+async def test_saves_the_data_model_but_no_parameters(paired_server, controller, output, repository):
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
     accessories = controller._aiohomekit.pairings[HK_ID].accessories_state
-    for _ in range(2):  # aiohomekit saves it on every newer c# of the accessory, e.g. after each start
-        await controller.hk_char_storage.save(HK_ID, accessories)
+    # aiohomekit saves it on every newer c# of the accessory, e.g. after each start
+    await controller.hk_char_storage.save(HK_ID, accessories)
 
     async with repository() as repo:
         device = await repo.state(physical_id=PHYSICAL_ID, as_=HKDeviceState)
-    assert device is not None
-    ids = [p.id for p in device.parameters]
-    assert ON_PARAM_ID in ids and len(ids) == len(set(ids))
+    assert device is not None and device.integration_data.characteristics_cache
+    assert device.parameters == []  # fetch's to return, the Hub's to save
+
+
+async def test_storage_deletes_nothing(paired_server, controller, output, repository):
+    await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
+    keys = await _stored_keys(repository)
+
+    # aiohomekit deletes them on any unpair, also one that didn't reach the accessory
+    await controller.hk_char_storage.delete(HK_ID)
+    await controller.hk_pairing_data_storage.delete(HK_ID)
+
+    assert await _stored_keys(repository) == keys
 
 
 async def _update_firmware(server, pairing):
@@ -615,7 +646,7 @@ async def _update_firmware(server, pairing):
 async def test_a_higher_config_number_refreshes_the_data_model_and_resubscribes(
     paired_server, controller, output, repository
 ):
-    server, _ = paired_server
+    server, pairing_data = paired_server
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
     pairing = controller._aiohomekit.pairings[HK_ID]
     output.events.clear()
@@ -629,7 +660,11 @@ async def test_a_higher_config_number_refreshes_the_data_model_and_resubscribes(
     assert CharacteristicKey(1, 9) in subscribe.await_args_list[-1].args[0]
     async with repository() as repo:
         device = await repo.state(physical_id=PHYSICAL_ID, as_=HKDeviceState)
-    assert device is not None and hue_param_id in {p.id for p in device.parameters}
+    assert device is not None and device.parameters == []  # the data model only: the parameters are fetch's
+    assert (cache := device.integration_data.characteristics_cache)
+    assert hue_key.iid in {c.iid for s in cache.accessories[0].services for c in s.characteristics}
+    state = await controller.fetch(_hk_device(pairing_data))
+    assert state is not None and hue_param_id in {p.id for p in state.parameters}
 
 
 async def test_a_firmware_update_unsubscribes_what_the_accessory_dropped(paired_server, controller, output):
@@ -659,11 +694,32 @@ async def test_a_config_change_after_the_stop_does_nothing(paired_server, contro
     assert output.events == []
 
 
-async def test_fetch_reports_the_device_state(paired_accessory, controller, output):
+async def test_fetch_returns_the_device_state(paired_accessory, controller, output, repository):
     # Not advertised: aiohomekit loads stored pairings without connecting, so this read fetches the data model first
     _, pairing_data = paired_accessory
-    await controller.fetch(_hk_device(pairing_data))
-    assert any(e.parameter_id == ON_PARAM_ID and e.value is False for e in output.events)
+    state = await controller.fetch(_hk_device(pairing_data))
+
+    assert state is not None and state.id == DEVICE_ID and state.available
+    assert state.integration_data.pairing_data
+    assert state.integration_data.pairing_data["AccessoryLTPK"] == pairing_data["AccessoryLTPK"]
+    assert state.integration_data.characteristics_cache
+    values = {p.id: p.value for p in state.parameters}
+    assert values[ON_PARAM_ID] is False and values[BRIGHTNESS_PARAM_ID] == 0
+    assert state.parameters[0].integration_data.aid == 1
+    # nothing reported nor saved: the Hub keeps what fetch returns and tells what changed
+    assert output.events == [] and output.connected_devices == []
+    async with repository() as repo:
+        stored = await repo.state(physical_id=PHYSICAL_ID, as_=HKDeviceState)
+    assert stored is not None and stored.parameters == []
+
+
+async def test_fetch_returns_none_when_the_device_doesnt_answer(paired_accessory, controller, output):
+    server, pairing_data = paired_accessory
+    server.shutdown()
+    server.server_close()
+
+    with patch(CONNECT_TIMEOUT, lambda _: asyncio.timeout(0.3)):
+        assert await controller.fetch(_hk_device(pairing_data)) is None
 
 
 async def test_fetch_after_pairing_subscribes_once(unpaired_server, controller, output):
@@ -675,12 +731,12 @@ async def test_fetch_after_pairing_subscribes_once(unpaired_server, controller, 
 
     with patch.object(pairing, "subscribe_characteristics", wraps=pairing.subscribe_characteristics) as subscribe:
         await controller.fetch(device)
-        await controller.fetch(device)  # idempotent
+        state = await controller.fetch(device)  # idempotent
 
     assert subscribe.await_count == 1
     assert pairing in controller._characteristics_observers
     assert output.connected_devices == []  # the Hub fired the connect itself
-    assert any(e.parameter_id == ON_PARAM_ID and e.value is False for e in output.events)
+    assert state is not None and {p.id: p.value for p in state.parameters}[ON_PARAM_ID] is False
 
 
 async def test_identify(paired_server, controller, output):

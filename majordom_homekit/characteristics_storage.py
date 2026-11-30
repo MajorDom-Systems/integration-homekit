@@ -9,17 +9,19 @@ stored in the Hub's database.
 
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
+from uuid import UUID
 
 from aiohomekit.model.accessories import AccessoriesState
-from aiohomekit.model.typed_dicts import HKDeviceID
+from aiohomekit.model.characteristics import CharacteristicKey
+from aiohomekit.model.typed_dicts import HKDeviceID, Response
 from aiohomekit.storage.characteristics_storage import CharacteristicsStorageProtocol
 from majordom_integration_sdk.repository import DeviceRepositoryProtocol
 
 from .mapper import HKMajorDomMapper
-from .models import HKDevice, HKDeviceIntegrationData, HKDeviceState
+from .models import HKDevice, HKDeviceIntegrationData, HKParameterState
 
 
-def fill_from_accessories_state(device: HKDeviceState, item: AccessoriesState, mapper: HKMajorDomMapper):
+def fill_from_accessories_state(device: HKDevice, item: AccessoriesState, mapper: HKMajorDomMapper):
     if not device.integration_data:
         device.integration_data = HKDeviceIntegrationData()
 
@@ -33,14 +35,20 @@ def fill_from_accessories_state(device: HKDeviceState, item: AccessoriesState, m
     device.description = getattr(accessory, "model", None)
     device.integration_data.characteristics_cache = item
 
-    # map all homekit characteristics to majordom parameters
-    # (rebuilt, not appended: a full state replaces the stored parameters, so what the accessory dropped goes)
-    device.parameters = [
-        mapper.hap_char_to_majordom_parameter(device.physical_id, accessory.aid, characteristic)
-        for accessory in item.accessories
-        for service in accessory.services
-        for characteristic in service.characteristics
-    ]
+
+def parameters_from_accessories_state(
+    physical_id: UUID, item: AccessoriesState, values: Response, mapper: HKMajorDomMapper
+) -> list[HKParameterState]:
+    """All homekit characteristics as majordom parameters, valued as read: one not read has none, so the Hub keeps
+    its last known value."""
+    parameters = []
+    for accessory in item.accessories:
+        for service in accessory.services:
+            for characteristic in service.characteristics:
+                parameter = mapper.hap_char_to_majordom_parameter(physical_id, accessory.aid, characteristic)
+                parameter.value = values.get(CharacteristicKey(accessory.aid, characteristic.iid), {}).get("value")
+                parameters.append(parameter)
+    return parameters
 
 
 class HKCharacteristicsStorageMajorDom(CharacteristicsStorageProtocol):
@@ -78,15 +86,14 @@ class HKCharacteristicsStorageMajorDom(CharacteristicsStorageProtocol):
         async with self.make_device_repository() as device_repository:
             physical_id = self.mapper.hap_id_to_uuid(id)
             # No row while pairing: the draft isn't saved yet
-            if not (device := await device_repository.state(physical_id=physical_id, as_=HKDeviceState)):
+            if not (device := await device_repository.get(physical_id=physical_id, as_=HKDevice)):
                 return
+            # The data model only: the parameters reach the Hub through fetch
             fill_from_accessories_state(device, item, self.mapper)
             await device_repository.save(device)
 
     async def delete(self, id: HKDeviceID):
         # TODO: check usage, remove vs unpair, allow fast re-pairing
-        async with self.make_device_repository() as device_repository:
-            uuid = self.mapper.hap_id_to_uuid(id)
-            if device := await device_repository.get(physical_id=uuid, as_=HKDevice):
-                device.integration_data.characteristics_cache = None  # TODO: empty collection?
-                await device_repository.save(device)
+        # The Hub alone deletes what it keeps of a device: aiohomekit deletes on any unpair, also one that didn't
+        # reach the accessory, which keeps it paired
+        pass
