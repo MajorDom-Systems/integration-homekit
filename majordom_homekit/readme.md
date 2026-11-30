@@ -19,6 +19,9 @@ The two storage classes implement aiohomekit's storage protocols so that all Hom
 state lives in the Hub DB rather than aiohomekit's own files. They share the controller's
 single `HKMajorDomMapper` instance, so every HAP id maps to the same MajorDom UUID
 everywhere.
+They write only `integration_data` and never delete it: parameters and their values reach
+the Hub through `fetch` and events, and the record (pairing keys included) is the Hub's to
+delete, after `unpair` reached the accessory.
 
 ## Discovery & pairing
 
