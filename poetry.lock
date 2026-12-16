@@ -1108,14 +1108,14 @@ files = [
 
 [[package]]
 name = "parker-aiohomekit"
-version = "4.1.2"
+version = "4.1.4"
 description = "An asyncio HomeKit client"
 optional = false
 python-versions = "<3.14,>=3.12"
 groups = ["main"]
 files = [
-    {file = "parker_aiohomekit-4.1.2-py3-none-any.whl", hash = "sha256:577ef3aed1f47d35a476a9fd8854a70d591e360c1d1e6d28392ea9f3d76a4f3e"},
-    {file = "parker_aiohomekit-4.1.2.tar.gz", hash = "sha256:a4447b0eab97dae6982a0c07bfd8466a68ca4567d1b4667ee4cb00f640fcb8db"},
+    {file = "parker_aiohomekit-4.1.4-py3-none-any.whl", hash = "sha256:31e8d016e4d9a1b5a158b21ebd0946d48e4d6b8cc73ec30d1cf7ca27154d0bbd"},
+    {file = "parker_aiohomekit-4.1.4.tar.gz", hash = "sha256:3a4d09c1fc6bcceac9e04d8d757024d772943024e62b6ab835631e285c2c7eff"},
 ]
 
 [package.dependencies]
@@ -2550,4 +2550,4 @@ ifaddr = ">=0.1.7"
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.13,<3.14"
-content-hash = "c1d169acf4359354abc5f321bb930f5e68004abaa4b48dc53797497139ab1b05"
+content-hash = "a4d916519c82fcd27ca778fbb4ac07aa71789a8dec62caff205d919b015adc18"
