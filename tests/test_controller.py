@@ -13,7 +13,7 @@ from uuid import uuid5
 
 import pytest
 from aiohomekit.controller.zeroconf.ip import IpPairing
-from aiohomekit.exceptions import AccessoryDisconnectedError
+from aiohomekit.exceptions import AccessoryDisconnectedError, AuthenticationError
 from aiohomekit.model.characteristics import CharacteristicKey, CharacteristicsTypes
 from aiohomekit.model.services import ServicesTypes
 from aiohomekit.model.transport_type import TransportType
@@ -29,7 +29,13 @@ from conftest import (
     PHYSICAL_ID,
     provisional_device,
 )
-from majordom_integration_sdk import DeviceIdTakenError, DeviceUnreachableError, Peripherals
+from majordom_integration_sdk import (
+    CommandRejectedError,
+    DeviceIdTakenError,
+    DeviceNotFoundError,
+    DeviceUnreachableError,
+    Peripherals,
+)
 from majordom_integration_sdk.schemas.command import DeviceCommand
 from majordom_integration_sdk.schemas.device import CredentialsType, ProvidedCredentials
 from majordom_integration_sdk.testing import FakeZeroconf
@@ -547,7 +553,7 @@ async def test_a_command_the_device_refuses_fails(paired_server, controller, out
     _, pairing_data = paired_server
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
 
-    with pytest.raises(ValueError, match="1.10"):
+    with pytest.raises(CommandRejectedError, match="1.10"):
         await controller.send_command(
             DeviceCommand(device_id=DEVICE_ID, parameter_id=BRIGHTNESS_PARAM_ID, value=1000),  # brightness is 0-100
             _hk_device(pairing_data),
@@ -559,9 +565,40 @@ async def test_names_a_device_whose_pairing_isnt_loaded(controller):
     device = _hk_device(PAIRING_DATA)  # e.g. its stored pairing failed to load
     with pytest.raises(RuntimeError, match=HK_ID):
         await controller.fetch(device)
-    with pytest.raises(RuntimeError, match=HK_ID):
-        command = DeviceCommand(device_id=DEVICE_ID, parameter_id=BRIGHTNESS_PARAM_ID, value=1)
-        await controller.send_command(command, device, _brightness_parameter())
+
+
+async def test_a_command_for_a_device_whose_pairing_isnt_loaded_isnt_found(controller):
+    command = DeviceCommand(device_id=DEVICE_ID, parameter_id=BRIGHTNESS_PARAM_ID, value=1)
+    with pytest.raises(DeviceNotFoundError):
+        await controller.send_command(command, _hk_device(PAIRING_DATA), _brightness_parameter())
+
+
+async def test_a_command_to_an_accessory_that_doesnt_answer_is_unreachable(paired_server, controller, output):
+    _, pairing_data = paired_server
+    await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
+    pairing = controller._aiohomekit.pairings[HK_ID]
+    command = DeviceCommand(device_id=DEVICE_ID, parameter_id=BRIGHTNESS_PARAM_ID, value=1)
+
+    for error in (AccessoryDisconnectedError("gone"), TimeoutError(), ConnectionResetError()):
+        with (
+            patch.object(pairing, "put_characteristics", AsyncMock(side_effect=error)),
+            pytest.raises(DeviceUnreachableError) as raised,
+        ):
+            await controller.send_command(command, _hk_device(pairing_data), _brightness_parameter())
+        assert raised.value.__cause__ is error
+
+
+async def test_a_command_the_pairing_keys_are_rejected_for_is_refused(paired_server, controller, output):
+    _, pairing_data = paired_server
+    await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
+    pairing = controller._aiohomekit.pairings[HK_ID]
+    command = DeviceCommand(device_id=DEVICE_ID, parameter_id=BRIGHTNESS_PARAM_ID, value=1)
+
+    with (
+        patch.object(pairing, "put_characteristics", AsyncMock(side_effect=AuthenticationError("no"))),
+        pytest.raises(CommandRejectedError, match="pair the device again"),
+    ):
+        await controller.send_command(command, _hk_device(pairing_data), _brightness_parameter())
 
 
 async def test_reports_the_good_values_of_a_batch_with_a_bad_status(controller, output, caplog):
