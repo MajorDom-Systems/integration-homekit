@@ -37,7 +37,7 @@ from majordom_integration_sdk import (
     Peripherals,
 )
 from majordom_integration_sdk.schemas.command import DeviceCommand
-from majordom_integration_sdk.schemas.device import CredentialsType, ProvidedCredentials
+from majordom_integration_sdk.schemas.device import CredentialsType, ProductIdentity, ProvidedCredentials
 from majordom_integration_sdk.testing import FakeZeroconf
 
 from majordom_homekit import HomeKitController
@@ -149,6 +149,7 @@ async def test_discovers_unpaired_accessory(unpaired_server, controller, output)
     assert discovery.device_name == "Testlicht"
     assert CredentialsType.code in discovery.expected_credentials_options
     assert output.received_discoveries[-1].id == PHYSICAL_ID
+    assert discovery.product == ProductIdentity(namespace="homekit", model="Demoserver")
 
 
 CODE = ProvidedCredentials(type=CredentialsType.code, value="031-45-154")
@@ -170,6 +171,7 @@ async def test_pairs_a_discovered_device(unpaired_server, controller, output, re
     assert device.integration_data.pairing_data["AccessoryPairingID"] == "12:34:56:00:01:0A"
     assert device.integration_data.characteristics_cache
     assert device.parameters == []
+    assert device.product == ProductIdentity(namespace="homekit", model="Demoserver", manufacturer="lusiardi.de")
     assert PHYSICAL_ID in controller.discoveries  # until the Hub saves it: a rolled back one pairs again
     # nothing is reported or saved: the Hub does both after its write
     assert output.connected_devices == [] and output.events == []
