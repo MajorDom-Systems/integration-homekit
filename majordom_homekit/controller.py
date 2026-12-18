@@ -34,6 +34,7 @@ from majordom_integration_sdk.schemas.command import DeviceCommand
 from majordom_integration_sdk.schemas.device import (
     CredentialsType,
     Discovery,
+    ProductIdentity,
     ProvidedCredentials,
 )
 from majordom_integration_sdk.schemas.event import DeviceParameterChange
@@ -374,7 +375,7 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
             device_category=desc.category,
             device_icon=None,  # will be implemented later
             # device_model_id = None,
-            # ? model_name: desc.model
+            product=ProductIdentity(namespace="homekit", model=desc.model or None),
         )
         self._hap_discoveries[discovery_uuid] = hk_discovery
         self._majordom_discoveries[discovery_uuid] = mj_discovery_info
