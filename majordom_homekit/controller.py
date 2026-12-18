@@ -17,7 +17,14 @@ from aiohomekit.model.characteristics import CharacteristicKey
 from aiohomekit.model.characteristics.characteristic_key import CharacteristicKeyValue
 from aiohomekit.model.characteristics.permissions import CharacteristicPermissions
 from aiohomekit.model.typed_dicts import HKDeviceID, PairingData, Response
-from majordom_integration_sdk import DeviceRepositoryProtocol, DeviceUnreachableError, NoSettings, Platform
+from majordom_integration_sdk import (
+    CommandRejectedError,
+    DeviceNotFoundError,
+    DeviceRepositoryProtocol,
+    DeviceUnreachableError,
+    NoSettings,
+    Platform,
+)
 from majordom_integration_sdk.capabilities import ZEROCONF
 from majordom_integration_sdk.controller import (
     AbstractController as MajorDomController,  # avoid collision with aiohomekit
@@ -44,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 PAIR_SETUP_TIMEOUT = 30  # seconds for each pair-setup step: SRP takes several on a slow accessory MCU
 FETCH_TIMEOUT = 30  # seconds
+UNREACHABLE_ERRORS = (AccessoryDisconnectedError, AccessoryNotFoundError, TimeoutError)
 
 # TODO: make a better way to pass this
 controller_module.BLE_TRANSPORT_SUPPORTED = False
@@ -292,7 +300,7 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
                 values = await pairing.get_characteristics(
                     self._get_all_characteristics_keys(pairing, {CharacteristicPermissions.paired_read})
                 )
-        except (AccessoryDisconnectedError, AccessoryNotFoundError, TimeoutError):
+        except UNREACHABLE_ERRORS:
             return None
         self._availability[device.physical_id] = True  # the Hub signals the connect from what this returns
         parameters = parameters_from_accessories_state(
@@ -309,15 +317,18 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
         pairing = self._aiohomekit.pairings.get(device.hk_id)
 
         if not pairing:
-            raise RuntimeError(
-                f"Unexpected Error: Pairing {device.hk_id} for '{device.id}' aka '{device.name}' not found"
-            )
+            raise DeviceNotFoundError(f'"{device.name}" has no pairing with {self.name}')
 
         key = CharacteristicKey(parameter.integration_data.aid, parameter.integration_data.iid)
-        response = await pairing.put_characteristics([CharacteristicKeyValue(*key, hk_value)])
+        try:
+            response = await pairing.put_characteristics([CharacteristicKeyValue(*key, hk_value)])
+        except (*UNREACHABLE_ERRORS, OSError) as error:
+            raise DeviceUnreachableError(f'"{device.name}" didn\'t answer') from error
+        except AuthenticationError as error:
+            raise CommandRejectedError("Pairing rejected, pair the device again") from error
         # A status comes back only for what failed: the written value reaches the Hub as an event
         if (failure := response.get(key)) and failure["status"] != 0:
-            raise ValueError(
+            raise CommandRejectedError(
                 f'{device.name} refused {command.value!r} for characteristic "{key.aid}.{key.iid}": '
                 f'status "{failure["status"]}", description: {failure.get("description", "none")}'
             )
