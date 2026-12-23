@@ -4,7 +4,7 @@ from aiohomekit.model.categories import Category
 from majordom_integration_sdk.schemas.device import DeviceCategory
 
 # An accessory's category, as it advertises it (`ci`). Not here: OTHER, which says nothing of what it is and stands for
-# a missing one too
+# a missing one too; OUTLET and SWITCH, since what they drive may be a garage door: the app tells it by the name
 CATEGORIES: dict[int, DeviceCategory] = {
     Category.LIGHTBULB: DeviceCategory.light,
     Category.FAN: DeviceCategory.climate,
@@ -35,8 +35,6 @@ CATEGORIES: dict[int, DeviceCategory] = {
     Category.FAUCET: DeviceCategory.leak_protection,
     Category.SHOWER_HEAD: DeviceCategory.leak_protection,
     Category.BRIDGE: DeviceCategory.other,
-    Category.OUTLET: DeviceCategory.other,
-    Category.SWITCH: DeviceCategory.other,
     Category.PROGRAMMABLE_SWITCH: DeviceCategory.other,
     Category.RANGE_EXTENDER: DeviceCategory.other,
     Category.AIRPORT: DeviceCategory.other,

@@ -169,7 +169,9 @@ async def test_discovers_unpaired_accessory(unpaired_server, controller, output)
         (b"21", "climate"),  # and a contact sensor's
         (b"30", "leak_protection"),
         (b"36", "multimedia"),
-        (b"7", "other"),
+        (b"2", "other"),
+        (b"7", None),  # an outlet or a switch: what it drives may be a garage door
+        (b"8", None),
         (b"1", None),
         (b"99", None),
     ],
@@ -184,8 +186,10 @@ async def test_offers_an_accessory_under_its_own_category(controller, output, mo
     assert output.received_discoveries[-1].device_category == category
 
 
-def test_every_accessory_category_but_the_one_that_says_nothing_is_mapped():
-    assert {category.value for category in Category} - CATEGORIES.keys() == {Category.OTHER}
+def test_every_accessory_category_that_tells_what_it_is_is_mapped():
+    unknown = {Category.OTHER, Category.OUTLET, Category.SWITCH}
+    # iterating a flag skips the members that aren't a single bit
+    assert set(Category.__members__.values()) - CATEGORIES.keys() == unknown
 
 
 CODE = ProvidedCredentials(type=CredentialsType.code, value="031-45-154")
