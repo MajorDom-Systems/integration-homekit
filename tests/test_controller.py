@@ -14,10 +14,16 @@ from uuid import uuid5
 import pytest
 from aiohomekit.controller.zeroconf.ip import IpPairing
 from aiohomekit.exceptions import AccessoryDisconnectedError, AuthenticationError
+from aiohomekit.model.categories import Category
 from aiohomekit.model.characteristics import CharacteristicKey, CharacteristicsTypes
 from aiohomekit.model.services import ServicesTypes
 from aiohomekit.model.transport_type import TransportType
-from aiohomekit.testing.mock_zeroconf import AsyncServiceBrowserStub, DNSCache, MockedAsyncServiceInfo
+from aiohomekit.testing.mock_zeroconf import (
+    AsyncServiceBrowserStub,
+    DNSCache,
+    MockedAsyncServiceInfo,
+    install_mock_service_info,
+)
 from aiohomekit.testing.utils import next_available_port
 from conftest import (
     BRIGHTNESS_PARAM_ID,
@@ -27,6 +33,7 @@ from conftest import (
     ON_PARAM_ID,
     PAIRING_DATA,
     PHYSICAL_ID,
+    get_mock_service_info,
     provisional_device,
 )
 from majordom_integration_sdk import (
@@ -41,6 +48,7 @@ from majordom_integration_sdk.schemas.device import CredentialsType, ProvidedCre
 from majordom_integration_sdk.testing import FakeZeroconf
 
 from majordom_homekit import HomeKitController
+from majordom_homekit.homekit_spec import CATEGORIES
 from majordom_homekit.models import (
     HKDevice,
     HKDeviceIntegrationData,
@@ -149,6 +157,39 @@ async def test_discovers_unpaired_accessory(unpaired_server, controller, output)
     assert discovery.device_name == "Testlicht"
     assert CredentialsType.code in discovery.expected_credentials_options
     assert output.received_discoveries[-1].id == PHYSICAL_ID
+
+
+@pytest.mark.parametrize(
+    "advertised, category",
+    [
+        (b"5", "light"),
+        (b"6", "security"),
+        (b"4", "security"),
+        (b"10", "sensors"),  # a door lock's number in Matter
+        (b"21", "climate"),  # and a contact sensor's
+        (b"30", "leak_protection"),
+        (b"36", "multimedia"),
+        (b"2", "other"),
+        (b"7", None),  # an outlet or a switch: what it drives may be a garage door
+        (b"8", None),
+        (b"1", None),
+        (b"99", None),
+    ],
+)
+async def test_offers_an_accessory_under_its_own_category(controller, output, mock_zeroconf, advertised, category):
+    info = get_mock_service_info(next_available_port(), is_paired=False, category=advertised)
+    await controller.stop()
+    with install_mock_service_info(mock_zeroconf, info):
+        await controller.start()
+        await _wait_for(lambda: bool(output.received_discoveries))
+
+    assert output.received_discoveries[-1].device_category == category
+
+
+def test_every_accessory_category_that_tells_what_it_is_is_mapped():
+    unknown = {Category.OTHER, Category.OUTLET, Category.SWITCH}
+    # iterating a flag skips the members that aren't a single bit
+    assert set(Category.__members__.values()) - CATEGORIES.keys() == unknown
 
 
 CODE = ProvidedCredentials(type=CredentialsType.code, value="031-45-154")

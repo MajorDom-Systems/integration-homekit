@@ -60,13 +60,13 @@ def provisional_device(pairing_data=None) -> HKDeviceState:
     )
 
 
-def get_mock_service_info(port: int, is_paired: bool) -> MockedAsyncServiceInfo:
+def get_mock_service_info(port: int, is_paired: bool, category: bytes = b"5") -> MockedAsyncServiceInfo:
     desc = {
         b"c#": b"1",
         b"id": b"12:34:56:00:01:0A",
         b"md": b"Demoserver",
         b"s#": b"1",
-        b"ci": b"5",
+        b"ci": category,
         b"sf": b"0" if is_paired else b"1",
     }
     return MockedAsyncServiceInfo(

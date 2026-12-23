@@ -43,6 +43,7 @@ from .characteristics_storage import (
     fill_from_accessories_state,
     parameters_from_accessories_state,
 )
+from .homekit_spec import CATEGORIES
 from .mapper import HKMajorDomMapper
 from .models import HKDevice, HKDeviceIntegrationData, HKDeviceState, HKParameter
 from .pairings_storage import HKPairingsStorageMajorDom
@@ -371,7 +372,7 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
             transport=NonEmptyStr("IP"),
             device_name=desc.name,
             device_manufacturer=None,  # looks like it needs device to be paired first
-            device_category=desc.category,
+            device_category=CATEGORIES.get(desc.category),
             device_icon=None,  # will be implemented later
             # device_model_id = None,
             # ? model_name: desc.model
