@@ -10,8 +10,10 @@ from aiohomekit.controller.abstract import (
     AbstractDiscovery,
     AbstractPairing,
 )
+from aiohomekit.controller.abstract.discovery import FinishPairing
 from aiohomekit.controller.relay import Controller as AioHomeKitController
 from aiohomekit.controller.relay import controller as controller_module
+from aiohomekit.controller.zeroconf.ip.discovery import IpDiscovery
 from aiohomekit.exceptions import AccessoryDisconnectedError, AccessoryNotFoundError, AuthenticationError
 from aiohomekit.model.characteristics import CharacteristicKey
 from aiohomekit.model.characteristics.characteristic_key import CharacteristicKeyValue
@@ -199,8 +201,7 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
             if pairing := aiohomekit.pairings.get(hk_id):
                 draft.integration_data.pairing_data = pairing.pairing_data
             else:
-                async with asyncio.timeout(PAIR_SETUP_TIMEOUT):
-                    finish_pairing = await hap_discovery.start_pairing()
+                finish_pairing = await self._start_pairing(hap_discovery)
                 self._refuse_if_stopped(run)
                 # TODO: check if pairing steps need to be split
                 try:
@@ -224,6 +225,44 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
         draft.available = True  # it just answered; the Hub signals the connect after saving
         self._availability[draft.physical_id] = True
         return draft  # still offered until the Hub saves it and fetches it: a rolled back one pairs again
+
+    async def _start_pairing(self, hap_discovery: AbstractDiscovery) -> FinishPairing:
+        # aiohomekit updates the description on a zeroconf change, but its connection keeps
+        # the address it was built with
+        if isinstance(hap_discovery, IpDiscovery) and not self._connects_to_description(hap_discovery):
+            logger.info(f"{hap_discovery!r} moved: connecting to its current address")
+            await self._rebuild_connection(hap_discovery)
+        try:
+            async with asyncio.timeout(PAIR_SETUP_TIMEOUT):
+                return await hap_discovery.start_pairing()
+        except (TimeoutError, OSError, AccessoryDisconnectedError) as error:
+            reason = self._describe_connection_failure(hap_discovery)
+            if isinstance(hap_discovery, IpDiscovery):
+                await self._rebuild_connection(hap_discovery)  # its connector would keep retrying on its own
+            raise DeviceUnreachableError(reason) from error
+
+    @staticmethod
+    def _connects_to_description(hap_discovery: IpDiscovery) -> bool:
+        connection, description = hap_discovery.connection, hap_discovery.description
+        return connection.hosts == description.addresses and connection.port == description.port
+
+    @staticmethod
+    async def _rebuild_connection(hap_discovery: IpDiscovery):
+        await hap_discovery.connection.close()
+        hap_discovery.setup()
+
+    @staticmethod
+    def _describe_connection_failure(hap_discovery: AbstractDiscovery) -> str:
+        description = hap_discovery.description
+        name = f'"{description.name}"'
+        if not isinstance(hap_discovery, IpDiscovery):
+            return f"{name} didn't answer the pairing"
+        connection = hap_discovery.connection
+        address = f"{', '.join(connection.hosts)} port {connection.port}"
+        if connection.is_connected:
+            return f"{name} at {address} connected but didn't finish the pair setup in {PAIR_SETUP_TIMEOUT} s"
+        cause = repr(connection.last_connector_error) if connection.last_connector_error else "no answer"
+        return f"Can't connect to {name} at {address}: {cause}"
 
     async def unpair(self, device: HKDevice):
         # Also the Hub's rollback of a failed or unsaved pairing: its draft may stop before the pair-setup, then

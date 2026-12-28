@@ -206,6 +206,61 @@ async def test_pairs_an_accessory_slower_than_a_second(unpaired_server, controll
     assert server.data.is_paired
 
 
+async def test_pairing_that_cant_connect_names_the_address_and_the_cause(unpaired_server, controller):
+    await unpaired_server()
+    await _wait_for(lambda: PHYSICAL_ID in controller.discoveries)
+    hap_discovery = controller._hap_discoveries[PHYSICAL_ID]
+    dead_port = next_available_port()  # nothing listens there: a real connection refusal
+    hap_discovery._update_from_discovery(replace(hap_discovery.description, addresses=["127.0.0.1"], port=dead_port))
+
+    with (
+        patch("majordom_homekit.controller.PAIR_SETUP_TIMEOUT", 1),
+        pytest.raises(DeviceUnreachableError) as raised,
+    ):
+        await controller.pair_device(controller.discoveries[PHYSICAL_ID], provisional_device(), CODE)
+
+    assert f"127.0.0.1 port {dead_port}" in str(raised.value)
+    assert "Testlicht" in str(raised.value)
+    assert "ConnectionError" in str(raised.value)  # aiohomekit's last connector error, DEBUG-only otherwise
+    assert not _reconnect_loops()
+
+
+async def test_a_pairing_that_connected_but_never_finished_says_so(unpaired_server, controller):
+    await unpaired_server()
+    await _wait_for(lambda: PHYSICAL_ID in controller.discoveries)
+    hap_discovery = controller._hap_discoveries[PHYSICAL_ID]
+
+    async def stuck():
+        await hap_discovery.connection.ensure_connection()
+        await asyncio.sleep(5)
+
+    with (
+        patch("majordom_homekit.controller.PAIR_SETUP_TIMEOUT", 1),
+        patch.object(hap_discovery, "start_pairing", stuck),
+        pytest.raises(DeviceUnreachableError, match="connected but didn't finish the pair setup"),
+    ):
+        await controller.pair_device(controller.discoveries[PHYSICAL_ID], provisional_device(), CODE)
+
+
+async def test_pairing_connects_to_the_address_the_accessory_moved_to(unpaired_server, controller):
+    await unpaired_server()
+    await _wait_for(lambda: PHYSICAL_ID in controller.discoveries)
+    hap_discovery = controller._hap_discoveries[PHYSICAL_ID]
+    stale_connection = hap_discovery.connection
+    old_port = stale_connection.port
+    moved = replace(hap_discovery.description, addresses=["127.0.0.2"], port=old_port + 1)
+    hap_discovery._update_from_discovery(moved)  # what aiohomekit does on a zeroconf update
+
+    with (
+        patch.object(hap_discovery, "start_pairing", AsyncMock(side_effect=asyncio.CancelledError)),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await controller.pair_device(controller.discoveries[PHYSICAL_ID], provisional_device(), CODE)
+
+    assert hap_discovery.connection is not stale_connection
+    assert (hap_discovery.connection.hosts, hap_discovery.connection.port) == (["127.0.0.2"], old_port + 1)
+
+
 async def test_a_taken_id_refuses_before_the_pair_setup(unpaired_server, controller):
     server = await unpaired_server()
     await _wait_for(lambda: PHYSICAL_ID in controller.discoveries)
