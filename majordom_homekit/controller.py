@@ -318,7 +318,8 @@ class HomeKitController(MajorDomController[HKDevice, HKParameter, Any, HKDeviceS
                 f"so the accessory may need a reset before it pairs again: {error!r}"
             )
 
-    async def identify(self, device: HKDevice):
+    async def identify(self, device: HKDevice, seconds: int = 5):
+        """However long the accessory does it for: HomeKit's identify characteristic takes no time."""
         await self._aiohomekit.identify(device.hk_id)
 
     async def fetch(self, device: HKDevice) -> HKDeviceState | None:

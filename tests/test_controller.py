@@ -836,3 +836,4 @@ async def test_identify(paired_server, controller, output):
     await _wait_for(lambda: PHYSICAL_ID in output.connected_devices)
     # smoke: identify reaches the accessory without error
     await controller.identify(_hk_device(pairing_data))
+    await controller.identify(_hk_device(pairing_data), seconds=20)
