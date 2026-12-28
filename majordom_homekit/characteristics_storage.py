@@ -16,6 +16,7 @@ from aiohomekit.model.characteristics import CharacteristicKey
 from aiohomekit.model.typed_dicts import HKDeviceID, Response
 from aiohomekit.storage.characteristics_storage import CharacteristicsStorageProtocol
 from majordom_integration_sdk.repository import DeviceRepositoryProtocol
+from majordom_integration_sdk.schemas.device import ProductIdentity
 
 from .mapper import HKMajorDomMapper
 from .models import HKDevice, HKDeviceIntegrationData, HKParameterState
@@ -33,6 +34,7 @@ def fill_from_accessories_state(device: HKDevice, item: AccessoriesState, mapper
     device.manufacturer = accessory.manufacturer
     # Manufacturer-provided, read-only description — the HAP accessory model.
     device.description = getattr(accessory, "model", None)
+    device.product = ProductIdentity(namespace="homekit", model=device.description, manufacturer=device.manufacturer)
     device.integration_data.characteristics_cache = item
 
 
